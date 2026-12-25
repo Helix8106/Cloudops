@@ -9,27 +9,27 @@ A self-hosted server monitoring dashboard. A small agent sends each machine's st
 - CPU and RAM graphs for the last 10 minutes
 - Readings saved in SQLite
 
-## Project files
+## Structure
 
-| File | Purpose |
-|---|---|
-| `agent.py` | Collects stats and sends them to the hub |
-| `hub.py` | Receives stats and serves the dashboard |
-| `db.py` | Saves and loads readings |
+```
+agent/      collects stats and sends them to the hub
+backend/    API and SQLite storage
+frontend/   dashboard (HTML, CSS, JavaScript)
+```
 
 ## Run on Windows
 
-Install Python, then run:
+Install Python, then run these from the project folder:
 
 ```powershell
-python -m pip install -r requirements.txt
-python -m uvicorn hub:app
+python -m pip install -r backend/requirements.txt -r agent/requirements.txt
+python -m uvicorn hub:app --app-dir backend
 ```
 
 In a second terminal:
 
 ```powershell
-python agent.py
+python agent/agent.py
 ```
 
 Open http://127.0.0.1:8000
