@@ -1,315 +1,234 @@
-function graph(points, key, color, max) {
-  if (!points.length) return '<p class="muted">No readings in this range</p>';
-  const step = 300 / Math.max(points.length - 1, 1);
-  const line = points.map((p, i) => {
-    const value = Math.min(100, Math.max(0, ((p[key] || 0) / max) * 100));
-    return `${i * step},${100 - value}`;
-  }).join(' ');
-  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" style="width:100%;height:90px"><polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+/* ===== DATA LAYER (real API) ===== */
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    let detail = 'Request failed';
+    try {
+      const body = await res.json();
+      if (body && body.detail) {
+        detail = typeof body.detail === 'string' ? body.detail : 'Invalid request';
+      }
+    } catch (e) {}
+    const err = new Error(detail);
+    err.status = res.status;
+    throw err;
+  }
+  return res;
 }
 
-const RANGE_LABELS = {
-  '10m': 'last 10 minutes',
-  '24h': 'last 24 hours',
-  '30d': 'last 30 days',
-};
-
-const loginBox = document.getElementById('login');
-const appBox = document.getElementById('app');
-const loginForm = document.getElementById('login-form');
-const loginError = document.getElementById('login-error');
-const serverNav = document.getElementById('server-nav');
-const rangeSelect = document.getElementById('range');
-const alertsBox = document.getElementById('alerts');
-const alertList = document.getElementById('alert-list');
-const serverName = document.getElementById('server-name');
-const serverStatus = document.getElementById('server-status');
-const lastSeen = document.getElementById('last-seen');
-const emptyBox = document.getElementById('empty');
-const emptyTitle = document.getElementById('empty-title');
-const emptyText = document.getElementById('empty-text');
-const detailBox = document.getElementById('detail');
-const statsBox = document.getElementById('stats');
-const chartsBox = document.getElementById('charts');
-
-function initialServerFromHash() {
+async function currentUser() {                                   // GET /api/v1/auth/me
   try {
-    return decodeURIComponent(location.hash.slice(1)) || null;
+    const res = await fetch('/api/v1/auth/me');
+    if (!res.ok) return null;
+    return await res.json();
   } catch (e) {
     return null;
   }
 }
 
-let currentUser = '';
-let currentRange = rangeSelect.value;
-let historyCache = {};
-let selectedServer = initialServerFromHash();
-let loading = false;
-let reloadQueued = false;
-
-function showLogin() {
-  appBox.hidden = true;
-  loginBox.hidden = false;
+async function login(username, password) {                       // POST /api/v1/auth/login
+  if (!username || !password) throw new Error('Enter your username and password.');
+  const res = await fetch('/api/v1/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.detail || 'Login failed');
+  return body;
 }
 
-async function showDashboard(username) {
-  currentUser = username;
-  loginBox.hidden = true;
-  appBox.hidden = false;
-  document.getElementById('who').textContent = username;
-  await load();
+async function logout() {                                        // POST /api/v1/auth/logout
+  try {
+    await fetch('/api/v1/auth/logout', { method: 'POST' });
+  } catch (e) {}
 }
 
-async function api(path) {
-  const res = await fetch(path);
-  if (res.status === 401) {
-    showLogin();
-    throw new Error('Not logged in');
-  }
-  if (!res.ok) throw new Error('Request failed');
-  return res;
+async function fetchServers() {                                  // GET /servers
+  return (await api('/servers')).json();
 }
 
-async function getHistory(server) {
-  const key = server + '|' + currentRange;
+async function fetchAlerts() {                                   // GET /alerts
+  return (await api('/alerts')).json();
+}
+
+const historyCache = {};
+async function fetchHistory(server, range) {                     // GET /history/{server}?range=
+  const key = server + '|' + range;
   const cached = historyCache[key];
-  const maxAge = currentRange === '10m' ? 4000 : 30000;
+  const maxAge = range === '10m' ? 4000 : 30000;
   if (cached && Date.now() - cached.at < maxAge) return cached.points;
-  const res = await api('/history/' + encodeURIComponent(server) + '?range=' + currentRange);
-  const points = await res.json();
+  const url = '/history/' + encodeURIComponent(server) + '?range=' + encodeURIComponent(range);
+  const points = await (await api(url)).json();
   historyCache[key] = { points, at: Date.now() };
   return points;
 }
 
-function renderAlerts(data) {
-  const active = data.active || [];
-  if (!active.length) {
-    alertsBox.hidden = true;
-    alertList.replaceChildren();
-    return;
-  }
-  const now = Date.now() / 1000;
-  alertList.replaceChildren(...active.map((a) => {
-    const li = document.createElement('li');
-    li.className = 'alert ' + a.severity;
-    const age = Math.max(0, Math.round(now - a.started_at));
-    li.textContent = `${a.message} (${age}s ago)`;
-    return li;
-  }));
-  alertsBox.hidden = false;
+/* ===== UI ===== */
+const $ = id => document.getElementById(id);
+const now = () => Math.floor(Date.now() / 1000);
+const METRICS = [
+  ['cpu', 'CPU', '%', '#23851a'],
+  ['ram', 'RAM', '%', '#2563c9'],
+  ['disk', 'Disk', '%', '#7a4bc2'],
+  ['net_in', 'Network in', 'KB/s', '#b35c00'],
+  ['net_out', 'Network out', 'KB/s', '#b0305c'],
+];
+function decodeHash() {
+  try { return decodeURIComponent(location.hash.slice(1)) || null; } catch (e) { return null; }
+}
+let selected = decodeHash(), turn = 0, timer, shown = '', enterTimer;
+const widths = {};
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  e.className = cls || '';
+  if (text != null) e.textContent = text;
+  return e;
+}
+function ago(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : Math.floor(s / 3600) + 'h';
 }
 
-function renderSidebar(servers) {
-  const names = Object.keys(servers).sort((a, b) => a.localeCompare(b));
-  if (!names.includes(selectedServer)) selectedServer = names[0] || null;
-  if (!names.length) {
-    serverNav.replaceChildren();
-    return;
-  }
-  const buttons = names.map((name) => {
-    const s = servers[name];
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'server-item' + (name === selectedServer ? ' selected' : '');
+function meterColor(key, value, base) {
+  if (key === 'net_in' || key === 'net_out') return base;
+  if (value >= 90) return '#d64545';
+  if (value >= 70) return '#d98a12';
+  return base;
+}
 
-    const line = document.createElement('span');
-    line.className = 'server-line';
-    const dot = document.createElement('span');
-    dot.className = 'dot ' + (s.online ? 'online' : 'offline');
-    const label = document.createElement('span');
-    label.className = 'server-item-name';
-    label.textContent = name;
-    line.append(dot, label);
-
-    const metrics = document.createElement('span');
-    metrics.className = 'server-item-metrics';
-    metrics.textContent = s.online
-      ? `CPU ${s.cpu}% | RAM ${s.ram}%`
-      : `offline | ${s.seconds_ago}s ago`;
-
-    button.append(line, metrics);
-    button.addEventListener('click', () => {
-      selectedServer = name;
-      history.replaceState(null, '', '#' + encodeURIComponent(name));
-      load();
-    });
-    return button;
+function chart(rows, key, unit, color, label) {
+  if (!rows.length) return '<p class="muted">No history for this range yet.</p>';
+  const max = unit === '%' ? 100 : Math.ceil(Math.max(1, ...rows.map(r => r[key])) * 1.2);
+  const t0 = rows[0].saved_at, dt = rows.at(-1).saved_at - t0;
+  const n = rows.length;
+  const pos = rows.map((r, i) => {
+    const x = n === 1 ? 265 : 40 + (dt > 0 ? (r.saved_at - t0) / dt : i / (n - 1)) * 450;
+    return [+x.toFixed(1), +(130 - r[key] / max * 115).toFixed(1)];
   });
-  serverNav.replaceChildren(...buttons);
+  const pts = pos.map(([x, y]) => `${x},${y}`).join(' ');
+  const grid = [0, .5, 1].map(f => `<line x1="40" x2="490" y1="${130 - f * 115}" y2="${130 - f * 115}" stroke="#e4e1d6"/><text x="0" y="${134 - f * 115}">${+(max * f).toFixed(1)}</text>`).join('');
+  const fmt = t => new Date(t * 1000).toLocaleString([], $('range').value === '30d'
+    ? { day: 'numeric', month: 'short' } : { hour: '2-digit', minute: '2-digit' });
+  const series = n === 1
+    ? `<circle cx="${pos[0][0]}" cy="${pos[0][1]}" r="3.5" fill="${color}"/>`
+    : `<polygon points="40,130 ${pts} ${pos[n - 1][0]},130" fill="${color}" opacity=".12"/>
+  <polyline pathLength="1" points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+  return `<svg viewBox="0 0 500 150" role="img" aria-label="${label} history">${grid}
+  ${series}
+  <text x="40" y="147">${fmt(t0)}</text><text x="490" y="147" text-anchor="end">${fmt(t0 + (dt > 0 ? dt : 0))}</text></svg>`;
 }
 
-function statCard(label, value, pct) {
-  const card = document.createElement('div');
-  card.className = 'stat';
-  const name = document.createElement('span');
-  name.className = 'stat-label';
-  name.textContent = label;
-  const number = document.createElement('span');
-  number.className = 'stat-value';
-  number.textContent = value;
-  card.append(name, number);
-  if (typeof pct === 'number') {
-    const meter = document.createElement('div');
-    meter.className = 'meter' + (pct >= 85 ? ' danger' : pct >= 70 ? ' warn' : '');
-    const fill = document.createElement('span');
-    fill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
-    meter.append(fill);
-    card.append(meter);
-  }
-  return card;
-}
-
-function chartCard(title, points, key, color, max) {
-  const card = document.createElement('div');
-  card.className = 'chart';
-  const heading = document.createElement('p');
-  const dot = document.createElement('span');
-  dot.className = 'chart-dot';
-  dot.style.background = color;
-  heading.append(dot, document.createTextNode(title));
-  const body = document.createElement('div');
-  body.innerHTML = graph(points, key, color, max);
-  card.append(heading, body);
-  return card;
-}
-
-function renderDetail(servers, points) {
-  const s = selectedServer ? servers[selectedServer] : null;
-  if (!s) {
-    detailBox.hidden = true;
-    statsBox.replaceChildren();
-    chartsBox.replaceChildren();
-    emptyBox.hidden = false;
-    emptyTitle.textContent = 'Waiting for data...';
-    emptyText.textContent = 'Start an agent to see a server here.';
-    serverName.textContent = 'CloudOps';
-    serverStatus.hidden = true;
-    lastSeen.textContent = '';
-    return;
-  }
-  emptyBox.hidden = true;
-  detailBox.hidden = false;
-  serverName.textContent = s.server || selectedServer;
-  serverStatus.hidden = false;
-  serverStatus.textContent = s.online ? 'ONLINE' : 'OFFLINE';
-  serverStatus.className = 'badge ' + (s.online ? 'online' : 'offline');
-  lastSeen.textContent = `Last reading ${s.seconds_ago}s ago`;
-
-  statsBox.replaceChildren(
-    statCard('CPU', `${s.cpu}%`, s.cpu),
-    statCard('RAM', `${s.ram}%`, s.ram),
-    statCard('Disk', `${s.disk}%`, s.disk),
-    statCard('Network in', `${s.net_in} KB/s`),
-    statCard('Network out', `${s.net_out} KB/s`),
-  );
-
-  const rangeLabel = RANGE_LABELS[currentRange] || currentRange;
-  const netMax = Math.max(1, points.reduce(
-    (m, p) => Math.max(m, p.net_in || 0, p.net_out || 0), 0));
-  chartsBox.replaceChildren(
-    chartCard(`CPU - ${rangeLabel}`, points, 'cpu', '#35b729', 100),
-    chartCard(`RAM - ${rangeLabel}`, points, 'ram', '#d98a12', 100),
-    chartCard(`Disk - ${rangeLabel}`, points, 'disk', '#e05d3f', 100),
-    chartCard(`Network in - ${rangeLabel}`, points, 'net_in', '#3b82f6', netMax),
-    chartCard(`Network out - ${rangeLabel}`, points, 'net_out', '#8b5cf6', netMax),
-  );
-}
-
-async function load() {
-  if (loading) {
-    reloadQueued = true;
-    return;
-  }
-  loading = true;
+async function refresh() {
+  const mine = ++turn;            // ignore replies that arrive after a newer request
   try {
-    const [serversRes, alertsRes] = await Promise.all([api('/servers'), api('/alerts')]);
-    const servers = await serversRes.json();
-    renderAlerts(await alertsRes.json());
-    renderSidebar(servers);
-
-    let points = [];
-    const requestedServer = selectedServer;
-    if (requestedServer) {
-      try {
-        points = await getHistory(requestedServer);
-      } catch (e) {
-        if (e.message === 'Not logged in') throw e;
-        points = [];
+    const [servers, alerts] = await Promise.all([fetchServers(), fetchAlerts()]);
+    const names = Object.keys(servers);
+    if (!servers[selected]) selected = names[0] || null;
+    if (selected) history.replaceState(null, '', '#' + encodeURIComponent(selected));
+    else history.replaceState(null, '', location.pathname);
+    const rows = selected ? await fetchHistory(selected, $('range').value) : [];
+    if (mine !== turn) return;
+    $('problem').hidden = true;
+    $('empty').hidden = !!selected;
+    $('detail').style.display = selected ? 'grid' : 'none';
+    const focused = document.activeElement?.closest('.server')?.dataset.name;
+    $('server-list').replaceChildren(...names.map(n => {
+      const s = servers[n], b = el('button', 'server' + (s.online ? ' on' : ''));
+      b.type = 'button';
+      b.setAttribute('aria-current', n === selected);
+      b.append(el('span', 'dot'), el('strong', '', n), el('small', 'num', s.online ? `CPU ${s.cpu}%  RAM ${s.ram}%` : 'Offline'));
+      b.dataset.name = n;
+      b.onclick = () => {
+        selected = n;
+        history.replaceState(null, '', '#' + encodeURIComponent(n));
+        refresh();
+      };
+      return b;
+    }));
+    [...$('server-list').children].find(b => b.dataset.name === focused)?.focus();
+    if (!selected) return;
+    const view = selected + $('range').value;
+    if (view !== shown) {          // animate only when the server or range changes
+      shown = view; clearTimeout(enterTimer);
+      $('detail').classList.remove('enter'); void $('detail').offsetWidth;
+      $('detail').classList.add('enter');
+      enterTimer = setTimeout(() => $('detail').classList.remove('enter'), 1100);
+    }
+    const s = servers[selected];
+    $('title').textContent = selected;
+    $('badge').textContent = s.online ? 'ONLINE' : 'OFFLINE';
+    $('badge').className = 'badge' + (s.online ? ' on' : ' off');
+    $('last').textContent = `Last reading ${ago(s.seconds_ago)} ago`;
+    $('offline').hidden = s.online;
+    const activeAlerts = alerts.active || [];
+    $('alerts').hidden = !activeAlerts.length;
+    $('alerts').replaceChildren(...activeAlerts.map(a => el(
+      'div', 'alert ' + a.severity,
+      `${a.severity === 'critical' ? 'Critical' : 'Warning'}: ${a.message}. Started ${ago(Math.max(0, now() - a.started_at))} ago.`
+    )));
+    $('stats').replaceChildren(...METRICS.map(([k, label, unit, color]) => {
+      const c = el('article', 'card' + (s.online ? '' : ' stale'));
+      c.append(el('h2', '', label), el('div', 'value num', s[k].toFixed(1) + (unit === '%' ? '%' : '')));
+      if (unit === '%') {
+        const m = el('div', 'meter'), i = el('i');
+        const colorNow = meterColor(k, s[k], color);
+        i.style.cssText = `width:${Math.min(100, s[k])}%;background:${colorNow}`;
+        m.append(i); c.append(m);
+        const id = selected + k, old = widths[id], next = Math.min(100, s[k]); widths[id] = next;
+        if (old != null && old !== next && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          requestAnimationFrame(() => i.animate([{ width: old + '%' }, { width: next + '%' }], { duration: 600, easing: 'ease-out' }));
+        }
+      } else {
+        c.append(el('small', 'muted', unit));
       }
-    }
-    if (requestedServer !== selectedServer) {
-      reloadQueued = true;
-      return;
-    }
-    renderDetail(servers, points);
+      return c;
+    }));
+    $('charts').replaceChildren(...METRICS.map(([k, label, unit, color]) => {
+      const c = el('article', 'card');
+      c.innerHTML = `<h2>${label} (${unit})</h2>` + chart(rows, k, unit, color, label);
+      return c;
+    }));
   } catch (e) {
-    if (e.message !== 'Not logged in') {
-      detailBox.hidden = true;
-      emptyBox.hidden = false;
-      emptyTitle.textContent = 'Cannot reach the hub';
-      emptyText.textContent = 'Check that the hub is running, then refresh.';
-    }
-  } finally {
-    loading = false;
-    if (reloadQueued) {
-      reloadQueued = false;
-      load();
-    }
+    if (e.status === 401) return showLogin();
+    $('problem').textContent = 'Could not load data. Check that the hub is running. Retrying shortly.';
+    $('problem').hidden = false;
   }
 }
 
-rangeSelect.addEventListener('change', () => {
-  currentRange = rangeSelect.value;
-  historyCache = {};
-  if (!appBox.hidden) load();
-});
-
-loginForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  loginError.textContent = '';
+function showLogin() {
+  clearInterval(timer);
+  turn++;
+  shown = '';
+  $('app').hidden = true;
+  $('login').hidden = false;
+}
+function showApp(user) {
+  $('login').hidden = true;
+  $('app').hidden = false;
+  $('who').textContent = user.username;
+  clearInterval(timer);
+  refresh();
+  timer = setInterval(refresh, 5000);
+}
+$('login-form').onsubmit = async e => {
+  e.preventDefault();
+  $('login-error').textContent = '';
   try {
-    const res = await fetch('/api/v1/auth/login', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        username: document.getElementById('username').value.trim(),
-        password: document.getElementById('password').value,
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      loginError.textContent = body.detail || 'Login failed';
-      return;
-    }
-    document.getElementById('password').value = '';
-    await showDashboard(body.username);
-  } catch (e) {
-    loginError.textContent = 'Cannot reach the hub';
+    showApp(await login($('username').value.trim(), $('password').value));
+    $('password').value = '';
+  } catch (err) {
+    $('login-error').textContent = err.message;
   }
-});
-
-document.getElementById('logout').addEventListener('click', async () => {
-  await fetch('/api/v1/auth/logout', { method: 'POST' });
-  currentUser = '';
-  historyCache = {};
-  selectedServer = null;
+};
+$('logout').onclick = async () => {
+  await logout();
+  for (const key in historyCache) delete historyCache[key];
+  selected = null;
   history.replaceState(null, '', location.pathname);
   showLogin();
-});
-
-async function start() {
-  try {
-    const res = await fetch('/api/v1/auth/me');
-    if (!res.ok) {
-      showLogin();
-      return;
-    }
-    const me = await res.json();
-    await showDashboard(me.username);
-  } catch (e) {
-    showLogin();
-  }
-}
-
-setInterval(() => { if (!appBox.hidden) load(); }, 5000);
-start();
+};
+$('range').onchange = refresh;
+currentUser().then(u => u ? showApp(u) : showLogin()).catch(showLogin);
