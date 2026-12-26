@@ -8,13 +8,16 @@ A self-hosted server monitoring dashboard. A small agent sends each machine's st
 - Online / offline status and last seen time
 - CPU and RAM graphs for the last 10 minutes
 - Readings saved in SQLite
+- Agent token required to send metrics
+- Login with username and password for the dashboard
+- Invalid metric payloads are rejected
 
 ## Structure
 
 ```
-agent/      collects stats and sends them to the hub
-backend/    API and SQLite storage
-frontend/   dashboard (HTML, CSS, JavaScript)
+agent/           collects stats and sends them to the hub
+backend/         API, SQLite storage and user creation script
+frontend/        dashboard (HTML, CSS, JavaScript)
 ```
 
 ## Run on Windows
@@ -23,25 +26,48 @@ Install Python, then run these from the project folder:
 
 ```powershell
 python -m pip install -r backend/requirements.txt -r agent/requirements.txt
+```
+
+Create an agent token (run once, keep it somewhere safe):
+
+```powershell
+python -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Create a dashboard login (run once per user):
+
+```powershell
+python backend/create_user.py admin
+```
+
+Start the hub in one terminal (replace with your token):
+
+```powershell
+$env:CLOUDOPS_TOKEN = "your-agent-token"
 python -m uvicorn hub:app --app-dir backend
 ```
 
-In a second terminal:
+Start the agent in a second terminal (use the same token):
 
 ```powershell
+$env:CLOUDOPS_TOKEN = "your-agent-token"
 python agent/agent.py
 ```
 
-Open http://127.0.0.1:8000
+Open http://127.0.0.1:8000 and log in.
+
+To send to a hub on another machine, set `CLOUDOPS_HUB_URL` in the agent terminal (default is `http://127.0.0.1:8000/metrics`).
 
 ## Current limits
 
-- No login or agent tokens yet, so keep the hub local
+- The hub listens on localhost only; add HTTPS and a private network such as Tailscale before remote access
+- One shared agent token for all agents (per-server tokens later)
 - Old readings are not deleted automatically
 
 ## Planned
 
-- Phone access and alerts
+- Sampling over the full interval, retention and history downsampling
+- Alerts and more charts
 - Docker monitoring and logs
 - Firewall control and software updates
-- Desktop and Android apps
+- Desktop app (Tauri)
