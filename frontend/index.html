@@ -4,11 +4,28 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CloudOps</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
-  <h1>CloudOps</h1>
-  <div id="list">Waiting for data...</div>
-  <script src="/static/app.js"></script>
+  <section id="login" hidden>
+    <h1>CloudOps</h1>
+    <form id="login-form">
+      <label>Username <input id="username" autocomplete="username" required></label>
+      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Log in</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </section>
+
+  <main id="dashboard" hidden>
+    <header>
+      <h1>CloudOps</h1>
+      <span id="who"></span>
+      <button id="logout" type="button">Log out</button>
+    </header>
+    <div id="list">Loading...</div>
+  </main>
+
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

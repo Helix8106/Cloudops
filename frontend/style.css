@@ -1,4 +1,18 @@
-body {
-  font-family: sans-serif;
-  padding: 20px;
-}
+* { box-sizing: border-box; }
+body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f4f6f9; color: #1f2937; }
+[hidden] { display: none !important; }
+h1 { margin: 0 0 16px; font-size: 24px; }
+
+#login { max-width: 340px; margin: 10vh auto 0; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .08); }
+#login label { display: block; margin-bottom: 12px; font-size: 14px; }
+#login input { width: 100%; padding: 8px 10px; margin-top: 4px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 14px; }
+
+button { background: #2563eb; color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+button:hover { background: #1d4ed8; }
+.error { color: #b91c1c; font-size: 13px; min-height: 18px; margin: 8px 0 0; }
+
+header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+header h1 { margin: 0; }
+#who { color: #6b7280; font-size: 14px; margin-left: auto; }
+#logout { background: #e5e7eb; color: #1f2937; }
+#logout:hover { background: #d1d5db; }

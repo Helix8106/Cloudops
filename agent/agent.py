@@ -1,7 +1,11 @@
-import socket, time
+import os, socket, time
 import psutil, requests
 
-HUB_URL = "http://127.0.0.1:8000/metrics"
+HUB_URL = os.environ.get("CLOUDOPS_HUB_URL", "http://127.0.0.1:8000/metrics")
+TOKEN = os.environ.get("CLOUDOPS_TOKEN", "")
+
+if not TOKEN:
+    raise SystemExit("CLOUDOPS_TOKEN is not set before starting the agent")
 
 
 def net_bytes():
@@ -10,6 +14,8 @@ def net_bytes():
             if name != "lo" and not name.startswith("Loopback")]
     return sum(c.bytes_recv for c in real), sum(c.bytes_sent for c in real)
 
+
+headers = {"Authorization": f"Bearer {TOKEN}"}
 
 while True:
     in1, out1 = net_bytes()
@@ -25,8 +31,8 @@ while True:
         "net_out": round((out2 - out1) / 1024, 1),
     }
     try:
-        requests.post(HUB_URL, json=data, timeout=5).raise_for_status()
+        requests.post(HUB_URL, json=data, headers=headers, timeout=5).raise_for_status()
         print("Sent:", data)
     except requests.RequestException as e:
-        print("Hub not reachable:", e)
+        print("Hub not reachable or rejected:", e)
     time.sleep(4)
