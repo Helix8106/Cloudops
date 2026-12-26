@@ -1,4 +1,5 @@
 import os
+import secrets
 import time
 from pathlib import Path
 
@@ -6,6 +7,7 @@ import db
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
 TOKEN = os.environ.get("CLOUDOPS_TOKEN", "")
@@ -51,23 +53,39 @@ def me(user: str = Depends(require_user)):
     return {"username": user}
 
 
-@app.post("/metrics")
-def receive(data: dict, authorization: str = Header(default="")):
-    if authorization != f"Bearer {TOKEN}":
+class Metric(BaseModel):
+    server: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    cpu: float = Field(ge=0, le=100)
+    ram: float = Field(ge=0, le=100)
+    disk: float = Field(ge=0, le=100)
+    net_in: float = Field(ge=0)
+    net_out: float = Field(ge=0)
+
+
+def require_agent(authorization: str = Header(default="")) -> None:
+    if not secrets.compare_digest(authorization, f"Bearer {TOKEN}"):
         raise HTTPException(status_code=401, detail="Invalid agent token")
-    data["last_seen"] = time.monotonic()
-    servers[data["server"]] = data
-    db.save(data)
+
+
+@app.post("/metrics")
+def receive(data: Metric, _: None = Depends(require_agent)):
+    payload = data.model_dump()
+    saved_at = db.save(payload)
+    servers[payload["server"]] = {**payload, "saved_at": saved_at}
     return {"ok": True}
 
 
 @app.get("/servers")
 def list_servers(user: str = Depends(require_user)):
-    now = time.monotonic()
+    now = time.time()
     result = {}
     for name, data in servers.items():
-        age = now - data["last_seen"]
-        result[name] = {**data, "online": age < 15, "seconds_ago": int(age)}
+        age = max(0.0, now - data["saved_at"])
+        result[name] = {
+            **{k: v for k, v in data.items() if k != "saved_at"},
+            "online": age < 15,
+            "seconds_ago": int(age),
+        }
     return result
 
 

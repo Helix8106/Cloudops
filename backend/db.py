@@ -21,11 +21,13 @@ def connect():
 
 
 def save(data):
+    saved_at = time.time()
     con = connect()
     with con:
         con.execute("INSERT INTO metrics VALUES (?, ?, ?)",
-                    (data["server"], time.time(), json.dumps(data)))
+                    (data["server"], saved_at, json.dumps(data)))
     con.close()
+    return saved_at
 
 
 def load_latest():
@@ -35,7 +37,8 @@ def load_latest():
     result = {}
     for server, saved_at, text in rows:
         data = json.loads(text)
-        data["last_seen"] = time.monotonic() - (time.time() - saved_at)
+        data.pop("last_seen", None)
+        data["saved_at"] = saved_at
         result[server] = data
     return result
 
@@ -46,7 +49,12 @@ def history(server, minutes=10):
         "SELECT data FROM metrics WHERE server = ? AND saved_at > ? ORDER BY saved_at",
         (server, time.time() - minutes * 60)).fetchall()
     con.close()
-    return [json.loads(row[0]) for row in rows]
+    points = []
+    for (text,) in rows:
+        data = json.loads(text)
+        data.pop("last_seen", None)
+        points.append(data)
+    return points
 
 
 # ---- users ----
