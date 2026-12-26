@@ -59,6 +59,10 @@ def connect():
         token_hash TEXT PRIMARY KEY,
         username TEXT NOT NULL,
         expires_at REAL NOT NULL)""")
+    con.execute("""CREATE TABLE IF NOT EXISTS audits (
+        server TEXT PRIMARY KEY,
+        collected_at REAL NOT NULL,
+        data TEXT NOT NULL)""")
     return con
 
 
@@ -287,6 +291,44 @@ def recent_alerts(limit=50):
             ORDER BY started_at DESC LIMIT ?""", (limit,)).fetchall()
     con.close()
     return [_alert_row(row) for row in rows]
+
+
+# ---- read-only audits ----
+
+MAX_AUDIT_CHARS = 200_000
+
+
+def save_audit(server, collected_at, data):
+    text = json.dumps(data)
+    if len(text) > MAX_AUDIT_CHARS:
+        raise ValueError("audit payload too large")
+    con = connect()
+    try:
+        with con:
+            con.execute(
+                """INSERT INTO audits (server, collected_at, data) VALUES (?, ?, ?)
+                   ON CONFLICT(server) DO UPDATE SET
+                     collected_at = excluded.collected_at,
+                     data = excluded.data""",
+                (server, collected_at, text))
+    finally:
+        con.close()
+
+
+def get_audit(server):
+    con = connect()
+    row = con.execute("SELECT collected_at, data FROM audits WHERE server = ?",
+                      (server,)).fetchone()
+    con.close()
+    if not row:
+        return None
+    try:
+        data = json.loads(row[1])
+        if not isinstance(data, dict):
+            data = {}
+    except (TypeError, ValueError):
+        data = {}
+    return {**data, "server": server, "collected_at": row[0]}
 
 
 # ---- users ----

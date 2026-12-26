@@ -4,6 +4,7 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import alerts
 import db
@@ -89,6 +90,37 @@ def receive(data: Metric, _: None = Depends(require_agent)):
     except Exception:
         log.exception("Alert evaluation failed")
     return {"ok": True}
+
+
+class Audit(BaseModel):
+    server: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._-]+$")
+    collected_at: float | None = Field(default=None, ge=0)
+    os: dict[str, Any] = Field(default_factory=dict)
+    updates: dict[str, Any] = Field(default_factory=dict)
+    firewall: dict[str, Any] = Field(default_factory=dict)
+    services: dict[str, Any] = Field(default_factory=dict)
+    docker: dict[str, Any] = Field(default_factory=dict)
+    logs: dict[str, Any] = Field(default_factory=dict)
+
+
+@app.post("/audit")
+def receive_audit(data: Audit, _: None = Depends(require_agent)):
+    payload = data.model_dump()
+    server = payload.pop("server")
+    collected_at = payload.pop("collected_at") or time.time()
+    try:
+        db.save_audit(server, collected_at, payload)
+    except ValueError:
+        raise HTTPException(status_code=413, detail="Audit payload too large")
+    return {"ok": True}
+
+
+@app.get("/audit/{server}")
+def server_audit(server: str, user: str = Depends(require_user)):
+    saved = db.get_audit(server)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="No audit yet")
+    return saved
 
 
 @app.get("/servers")

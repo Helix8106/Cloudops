@@ -13,12 +13,13 @@ A self-hosted server monitoring dashboard. A small agent sends each machine's st
 - Login with username and password for the dashboard
 - Invalid metric payloads are rejected
 - Alerts for high CPU/RAM/disk and offline servers (shown in the dashboard, optional Telegram)
+- Read-only server audit tab: OS updates, firewall, services, Docker and recent errors
 
 ## Structure
 
 ```
-agent/           collects stats and sends them to the hub
-backend/         API, alerts, SQLite storage and user creation script
+agent/           collects stats and read-only audits and sends them to the hub
+backend/         API, alerts, audit storage, SQLite and user creation script
 frontend/        dashboard (HTML, CSS, JavaScript)
 ```
 
@@ -71,6 +72,19 @@ $env:CLOUDOPS_TELEGRAM_TOKEN = "bot-token"
 $env:CLOUDOPS_TELEGRAM_CHAT_ID = "chat-id"
 ```
 
+## Read-only audits
+
+Open a server and switch to the **Audit** tab. The agent collects these checks in the background without changing anything on the server and sends them every 2 minutes:
+
+- System details and uptime
+- Available OS updates (apt, dnf/yum, zypper, pacman or apk on Linux; winget on Windows)
+- Firewall status (ufw, firewalld, nftables on Linux; Windows Firewall profiles)
+- Running services and failed services (systemd on Linux; Windows services)
+- Docker containers and their state (if Docker is installed)
+- Recent system errors (journalctl/syslog on Linux; Windows System event log)
+
+Missing tools or sections that need more permissions show as unavailable or unknown. Change the audit interval with `CLOUDOPS_AUDIT_INTERVAL` (seconds, minimum 30) in the agent terminal. The audit URL is derived from `CLOUDOPS_HUB_URL` automatically; override it with `CLOUDOPS_AUDIT_URL` if needed.
+
 ## Current limits
 
 - The hub listens on localhost only; add HTTPS and a private network such as Tailscale before remote access
@@ -79,7 +93,6 @@ $env:CLOUDOPS_TELEGRAM_CHAT_ID = "chat-id"
 ## Planned
 
 - Email alerts
-- Read-only audits: OS updates, firewall, services, Docker, logs
 - Controlled actions with allowlists and an audit log
 - AI assistant with approve-before-run
 - Desktop app (Tauri)

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>CloudOps</title>
-<link rel="stylesheet" href="/static/style.css?v=8">
+<link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
 <section id="login" hidden>
@@ -29,15 +29,28 @@
     <div id="detail" style="display:grid;gap:14px">
       <header>
         <h1 id="title"></h1><span class="badge" id="badge"></span><span class="muted" id="last"></span>
-        <label>History<select id="range"><option value="10m">Last 10 minutes</option><option value="24h">Last 24 hours</option><option value="30d">Last 30 days</option></select></label>
+        <label id="range-label">History<select id="range"><option value="10m">Last 10 minutes</option><option value="24h">Last 24 hours</option><option value="30d">Last 30 days</option></select></label>
       </header>
+      <div class="tabs" role="tablist" aria-label="Server views">
+        <button class="tab" id="tab-monitor" type="button" role="tab" aria-selected="true" aria-controls="monitor-view">Monitoring</button>
+        <button class="tab" id="tab-audit" type="button" role="tab" aria-selected="false" aria-controls="audit-view">Audit</button>
+      </div>
       <div id="alerts" style="display:grid;gap:8px" aria-label="Active alerts"></div>
-      <p class="card note" id="offline" hidden>This server is offline. The cards show its last reading. Check that the server and its agent are running.</p>
-      <div class="stats" id="stats"></div>
-      <div class="charts" id="charts"></div>
+      <div id="monitor-view" style="display:grid;gap:14px" role="tabpanel" aria-labelledby="tab-monitor">
+        <p class="card note" id="offline" hidden>This server is offline. The cards show its last reading. Check that the server and its agent are running.</p>
+        <div class="stats" id="stats"></div>
+        <div class="charts" id="charts"></div>
+      </div>
+      <section id="audit-view" hidden role="tabpanel" aria-labelledby="tab-audit" aria-label="Read-only server audit">
+        <div class="audit-head">
+          <p class="muted">Read-only checks collected by the agent. Nothing on the server is changed.</p>
+          <span class="muted num" id="audit-updated"></span>
+        </div>
+        <div id="audit-grid" class="audit-grid"></div>
+      </section>
     </div>
   </main>
 </div>
-<script src="/static/app.js?v=8"></script>
+<script src="/static/app.js?v=9"></script>
 </body>
 </html>
