@@ -1,8 +1,11 @@
+import logging
 import os
 import secrets
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+import alerts
 import db
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
@@ -16,9 +19,18 @@ COOKIE = "cloudops_session"
 if not TOKEN:
     raise RuntimeError("CLOUDOPS_TOKEN is not set before starting the hub")
 
-app = FastAPI()
-app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
+log = logging.getLogger("cloudops")
 servers = db.load_latest()
+
+
+@asynccontextmanager
+async def lifespan(app):
+    alerts.start_offline_monitor(lambda: servers)
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
 
 
 def require_user(session: str = Cookie(default="", alias=COOKIE)) -> str:
@@ -72,6 +84,10 @@ def receive(data: Metric, _: None = Depends(require_agent)):
     payload = data.model_dump()
     saved_at = db.save(payload)
     servers[payload["server"]] = {**payload, "saved_at": saved_at}
+    try:
+        alerts.evaluate_metric(payload["server"], payload, saved_at)
+    except Exception:
+        log.exception("Alert evaluation failed")
     return {"ok": True}
 
 
@@ -95,6 +111,11 @@ def server_history(server: str, range_: str = Query(default="10m", alias="range"
     if range_ not in db.RANGES:
         raise HTTPException(status_code=422, detail="Unknown range; use 10m, 24h or 30d")
     return db.history(server, range_)
+
+
+@app.get("/alerts")
+def list_alerts(user: str = Depends(require_user)):
+    return {"active": db.active_alerts(), "recent": db.recent_alerts(50)}
 
 
 @app.get("/health")

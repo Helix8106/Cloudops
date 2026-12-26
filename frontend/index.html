@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CloudOps</title>
-  <link rel="stylesheet" href="/static/style.css?v=3">
+  <link rel="stylesheet" href="/static/style.css?v=5">
 </head>
 <body>
   <section id="login" hidden>
@@ -17,20 +17,49 @@
     </form>
   </section>
 
-  <main id="dashboard" hidden>
-    <header>
+  <div id="app" hidden>
+    <aside id="sidebar">
       <h1>CloudOps</h1>
-      <select id="range" aria-label="History range">
-        <option value="10m">Last 10 minutes</option>
-        <option value="24h">Last 24 hours</option>
-        <option value="30d">Last 30 days</option>
-      </select>
-      <span id="who"></span>
-      <button id="logout" type="button">Log out</button>
-    </header>
-    <div id="list">Loading...</div>
-  </main>
+      <nav id="server-nav" aria-label="Servers"></nav>
+      <div class="sidebar-footer">
+        <span id="who"></span>
+        <button id="logout" type="button">Log out</button>
+      </div>
+    </aside>
 
-  <script src="/static/app.js?v=3"></script>
+    <main id="content">
+      <header id="topbar">
+        <div class="server-title">
+          <h2 id="server-name">CloudOps</h2>
+          <span id="server-status" class="badge" hidden></span>
+          <span id="last-seen" class="muted-inline"></span>
+        </div>
+        <label class="range-label">History
+          <select id="range" aria-label="History range">
+            <option value="10m">Last 10 minutes</option>
+            <option value="24h">Last 24 hours</option>
+            <option value="30d">Last 30 days</option>
+          </select>
+        </label>
+      </header>
+
+      <section id="alerts" hidden>
+        <h2>Active alerts</h2>
+        <ul id="alert-list"></ul>
+      </section>
+
+      <section id="empty" hidden>
+        <h2 id="empty-title">Waiting for data...</h2>
+        <p id="empty-text">Start an agent to see a server here.</p>
+      </section>
+
+      <section id="detail" hidden>
+        <div id="stats" class="stats"></div>
+        <div id="charts" class="charts"></div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>

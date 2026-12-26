@@ -5,7 +5,7 @@ function graph(points, key, color, max) {
     const value = Math.min(100, Math.max(0, ((p[key] || 0) / max) * 100));
     return `${i * step},${100 - value}`;
   }).join(' ');
-  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" style="width:100%;height:80px;background:#f4f4f4"><polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" style="width:100%;height:90px;background:#f8fafc"><polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 const RANGE_LABELS = {
@@ -15,23 +15,47 @@ const RANGE_LABELS = {
 };
 
 const loginBox = document.getElementById('login');
-const dashBox = document.getElementById('dashboard');
+const appBox = document.getElementById('app');
 const loginForm = document.getElementById('login-form');
 const loginError = document.getElementById('login-error');
-const list = document.getElementById('list');
+const serverNav = document.getElementById('server-nav');
 const rangeSelect = document.getElementById('range');
+const alertsBox = document.getElementById('alerts');
+const alertList = document.getElementById('alert-list');
+const serverName = document.getElementById('server-name');
+const serverStatus = document.getElementById('server-status');
+const lastSeen = document.getElementById('last-seen');
+const emptyBox = document.getElementById('empty');
+const emptyTitle = document.getElementById('empty-title');
+const emptyText = document.getElementById('empty-text');
+const detailBox = document.getElementById('detail');
+const statsBox = document.getElementById('stats');
+const chartsBox = document.getElementById('charts');
 
+function initialServerFromHash() {
+  try {
+    return decodeURIComponent(location.hash.slice(1)) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+let currentUser = '';
 let currentRange = rangeSelect.value;
 let historyCache = {};
+let selectedServer = initialServerFromHash();
+let loading = false;
+let reloadQueued = false;
 
 function showLogin() {
-  dashBox.hidden = true;
+  appBox.hidden = true;
   loginBox.hidden = false;
 }
 
 async function showDashboard(username) {
+  currentUser = username;
   loginBox.hidden = true;
-  dashBox.hidden = false;
+  appBox.hidden = false;
   document.getElementById('who').textContent = username;
   await load();
 }
@@ -57,48 +81,176 @@ async function getHistory(server) {
   return points;
 }
 
-function chartBox(title, key, color, max, points, rangeLabel) {
-  return `<div class="chart"><p>${title}, ${rangeLabel}</p>${graph(points, key, color, max)}</div>`;
+function renderAlerts(data) {
+  const active = data.active || [];
+  if (!active.length) {
+    alertsBox.hidden = true;
+    alertList.replaceChildren();
+    return;
+  }
+  const now = Date.now() / 1000;
+  alertList.replaceChildren(...active.map((a) => {
+    const li = document.createElement('li');
+    li.className = 'alert ' + a.severity;
+    const age = Math.max(0, Math.round(now - a.started_at));
+    li.textContent = `${a.message} (${age}s ago)`;
+    return li;
+  }));
+  alertsBox.hidden = false;
+}
+
+function renderSidebar(servers) {
+  const names = Object.keys(servers).sort((a, b) => a.localeCompare(b));
+  if (!names.includes(selectedServer)) selectedServer = names[0] || null;
+  if (!names.length) {
+    serverNav.replaceChildren();
+    return;
+  }
+  const buttons = names.map((name) => {
+    const s = servers[name];
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'server-item' + (name === selectedServer ? ' selected' : '');
+
+    const line = document.createElement('span');
+    line.className = 'server-line';
+    const dot = document.createElement('span');
+    dot.className = 'dot ' + (s.online ? 'online' : 'offline');
+    const label = document.createElement('span');
+    label.className = 'server-item-name';
+    label.textContent = name;
+    line.append(dot, label);
+
+    const metrics = document.createElement('span');
+    metrics.className = 'server-item-metrics';
+    metrics.textContent = s.online
+      ? `CPU ${s.cpu}% | RAM ${s.ram}%`
+      : `offline | ${s.seconds_ago}s ago`;
+
+    button.append(line, metrics);
+    button.addEventListener('click', () => {
+      selectedServer = name;
+      history.replaceState(null, '', '#' + encodeURIComponent(name));
+      load();
+    });
+    return button;
+  });
+  serverNav.replaceChildren(...buttons);
+}
+
+function statCard(label, value) {
+  const card = document.createElement('div');
+  card.className = 'stat';
+  const name = document.createElement('span');
+  name.className = 'stat-label';
+  name.textContent = label;
+  const number = document.createElement('span');
+  number.className = 'stat-value';
+  number.textContent = value;
+  card.append(name, number);
+  return card;
+}
+
+function chartCard(title, points, key, color, max) {
+  const card = document.createElement('div');
+  card.className = 'chart';
+  const heading = document.createElement('p');
+  heading.textContent = title;
+  const body = document.createElement('div');
+  body.innerHTML = graph(points, key, color, max);
+  card.append(heading, body);
+  return card;
+}
+
+function renderDetail(servers, points) {
+  const s = selectedServer ? servers[selectedServer] : null;
+  if (!s) {
+    detailBox.hidden = true;
+    statsBox.replaceChildren();
+    chartsBox.replaceChildren();
+    emptyBox.hidden = false;
+    emptyTitle.textContent = 'Waiting for data...';
+    emptyText.textContent = 'Start an agent to see a server here.';
+    serverName.textContent = 'CloudOps';
+    serverStatus.hidden = true;
+    lastSeen.textContent = '';
+    return;
+  }
+  emptyBox.hidden = true;
+  detailBox.hidden = false;
+  serverName.textContent = s.server || selectedServer;
+  serverStatus.hidden = false;
+  serverStatus.textContent = s.online ? 'ONLINE' : 'OFFLINE';
+  serverStatus.className = 'badge ' + (s.online ? 'online' : 'offline');
+  lastSeen.textContent = `Last reading ${s.seconds_ago}s ago`;
+
+  statsBox.replaceChildren(
+    statCard('CPU', `${s.cpu}%`),
+    statCard('RAM', `${s.ram}%`),
+    statCard('Disk', `${s.disk}%`),
+    statCard('Network in', `${s.net_in} KB/s`),
+    statCard('Network out', `${s.net_out} KB/s`),
+  );
+
+  const rangeLabel = RANGE_LABELS[currentRange] || currentRange;
+  const netMax = Math.max(1, points.reduce(
+    (m, p) => Math.max(m, p.net_in || 0, p.net_out || 0), 0));
+  chartsBox.replaceChildren(
+    chartCard(`CPU - ${rangeLabel}`, points, 'cpu', '#2563eb', 100),
+    chartCard(`RAM - ${rangeLabel}`, points, 'ram', '#9333ea', 100),
+    chartCard(`Disk - ${rangeLabel}`, points, 'disk', '#ea580c', 100),
+    chartCard(`Network in - ${rangeLabel}`, points, 'net_in', '#16a34a', netMax),
+    chartCard(`Network out - ${rangeLabel}`, points, 'net_out', '#dc2626', netMax),
+  );
 }
 
 async function load() {
+  if (loading) {
+    reloadQueued = true;
+    return;
+  }
+  loading = true;
   try {
-    const data = await (await api('/servers')).json();
-    const cards = [];
-    const rangeLabel = RANGE_LABELS[currentRange] || currentRange;
-    for (const s of Object.values(data)) {
-      const points = await getHistory(s.server);
-      const card = document.createElement('div');
-      const color = s.online ? 'green' : 'red';
-      card.style.cssText = `border:2px solid ${color};border-radius:8px;padding:16px;margin-bottom:16px`;
-      const text = document.createElement('pre');
-      text.textContent = `${s.server}  [${s.online ? 'ONLINE' : 'OFFLINE'}]\nCPU:  ${s.cpu}%\nRAM:  ${s.ram}%\nDisk: ${s.disk}%\nIn:   ${s.net_in} KB/s\nOut:  ${s.net_out} KB/s\nLast seen: ${s.seconds_ago}s ago`;
-      const netMax = Math.max(1, points.reduce(
-        (m, p) => Math.max(m, p.net_in || 0, p.net_out || 0), 0));
-      const charts = document.createElement('div');
-      charts.className = 'charts';
-      charts.innerHTML = [
-        ['CPU', 'cpu', '#2563eb', 100],
-        ['RAM', 'ram', '#9333ea', 100],
-        ['Disk', 'disk', '#ea580c', 100],
-        ['Network in', 'net_in', '#16a34a', netMax],
-        ['Network out', 'net_out', '#dc2626', netMax],
-      ].map(([title, key, stroke, max]) =>
-        chartBox(title, key, stroke, max, points, rangeLabel)).join('');
-      card.append(text, charts);
-      cards.push(card);
+    const [serversRes, alertsRes] = await Promise.all([api('/servers'), api('/alerts')]);
+    const servers = await serversRes.json();
+    renderAlerts(await alertsRes.json());
+    renderSidebar(servers);
+
+    let points = [];
+    const requestedServer = selectedServer;
+    if (requestedServer) {
+      try {
+        points = await getHistory(requestedServer);
+      } catch (e) {
+        if (e.message === 'Not logged in') throw e;
+        points = [];
+      }
     }
-    if (cards.length) list.replaceChildren(...cards);
-    else list.textContent = 'Waiting for data...';
+    if (requestedServer !== selectedServer) {
+      reloadQueued = true;
+      return;
+    }
+    renderDetail(servers, points);
   } catch (e) {
-    if (e.message !== 'Not logged in') list.textContent = 'Cannot reach the hub';
+    if (e.message !== 'Not logged in') {
+      detailBox.hidden = true;
+      emptyBox.hidden = false;
+      emptyTitle.textContent = 'Cannot reach the hub';
+      emptyText.textContent = 'Check that the hub is running, then refresh.';
+    }
+  } finally {
+    loading = false;
+    if (reloadQueued) {
+      reloadQueued = false;
+      load();
+    }
   }
 }
 
 rangeSelect.addEventListener('change', () => {
   currentRange = rangeSelect.value;
   historyCache = {};
-  if (!dashBox.hidden) load();
+  if (!appBox.hidden) load();
 });
 
 loginForm.addEventListener('submit', async (event) => {
@@ -127,7 +279,10 @@ loginForm.addEventListener('submit', async (event) => {
 
 document.getElementById('logout').addEventListener('click', async () => {
   await fetch('/api/v1/auth/logout', { method: 'POST' });
+  currentUser = '';
   historyCache = {};
+  selectedServer = null;
+  history.replaceState(null, '', location.pathname);
   showLogin();
 });
 
@@ -145,5 +300,5 @@ async function start() {
   }
 }
 
-setInterval(() => { if (!dashBox.hidden) load(); }, 5000);
+setInterval(() => { if (!appBox.hidden) load(); }, 5000);
 start();

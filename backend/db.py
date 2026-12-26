@@ -41,6 +41,16 @@ def connect():
         net_in REAL NOT NULL,
         net_out REAL NOT NULL,
         PRIMARY KEY (server, minute_at))""")
+    con.execute("""CREATE TABLE IF NOT EXISTS alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        server TEXT NOT NULL,
+        rule TEXT NOT NULL,
+        severity TEXT NOT NULL,
+        message TEXT NOT NULL,
+        value REAL,
+        started_at REAL NOT NULL,
+        resolved_at REAL)""")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_alerts_resolved ON alerts (resolved_at, server, rule)")
     con.execute("""CREATE TABLE IF NOT EXISTS users (
         username TEXT PRIMARY KEY,
         password_hash TEXT NOT NULL,
@@ -130,6 +140,8 @@ def maintain(now=None):
                 _upsert_rollups(con, buckets)
             con.execute("DELETE FROM metrics WHERE saved_at < ?", (raw_cutoff,))
             con.execute("DELETE FROM metrics_minute WHERE minute_at < ?", (rollup_cutoff,))
+            con.execute("DELETE FROM alerts WHERE resolved_at IS NOT NULL AND resolved_at < ?",
+                        (now - ROLLUP_RETENTION,))
     finally:
         con.close()
     return len(buckets)
@@ -222,6 +234,59 @@ def history(server, range_key="10m"):
             "net_out": round(agg[5] / n, 1),
         })
     return points
+
+
+# ---- alerts ----
+
+ALERT_COLUMNS = ("id", "server", "rule", "severity", "message", "value",
+                 "started_at", "resolved_at")
+
+
+def _alert_row(row):
+    return dict(zip(ALERT_COLUMNS, row))
+
+
+def create_alert(server, rule, severity, message, value, started_at):
+    con = connect()
+    try:
+        with con:
+            cur = con.execute(
+                """INSERT INTO alerts (server, rule, severity, message, value, started_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (server, rule, severity, message, value, started_at))
+            alert_id = cur.lastrowid
+    finally:
+        con.close()
+    return alert_id
+
+
+def resolve_alert(alert_id, resolved_at=None):
+    resolved_at = time.time() if resolved_at is None else resolved_at
+    con = connect()
+    try:
+        with con:
+            con.execute("UPDATE alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL",
+                        (resolved_at, alert_id))
+    finally:
+        con.close()
+
+
+def active_alerts():
+    con = connect()
+    rows = con.execute(
+        f"""SELECT {', '.join(ALERT_COLUMNS)} FROM alerts
+            WHERE resolved_at IS NULL ORDER BY started_at DESC""").fetchall()
+    con.close()
+    return [_alert_row(row) for row in rows]
+
+
+def recent_alerts(limit=50):
+    con = connect()
+    rows = con.execute(
+        f"""SELECT {', '.join(ALERT_COLUMNS)} FROM alerts
+            ORDER BY started_at DESC LIMIT ?""", (limit,)).fetchall()
+    con.close()
+    return [_alert_row(row) for row in rows]
 
 
 # ---- users ----
