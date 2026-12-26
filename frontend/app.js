@@ -5,7 +5,7 @@ function graph(points, key, color, max) {
     const value = Math.min(100, Math.max(0, ((p[key] || 0) / max) * 100));
     return `${i * step},${100 - value}`;
   }).join(' ');
-  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" style="width:100%;height:90px;background:#f8fafc"><polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+  return `<svg viewBox="0 0 300 100" preserveAspectRatio="none" style="width:100%;height:90px"><polyline points="${line}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
 }
 
 const RANGE_LABELS = {
@@ -138,7 +138,7 @@ function renderSidebar(servers) {
   serverNav.replaceChildren(...buttons);
 }
 
-function statCard(label, value) {
+function statCard(label, value, pct) {
   const card = document.createElement('div');
   card.className = 'stat';
   const name = document.createElement('span');
@@ -148,6 +148,14 @@ function statCard(label, value) {
   number.className = 'stat-value';
   number.textContent = value;
   card.append(name, number);
+  if (typeof pct === 'number') {
+    const meter = document.createElement('div');
+    meter.className = 'meter' + (pct >= 85 ? ' danger' : pct >= 70 ? ' warn' : '');
+    const fill = document.createElement('span');
+    fill.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    meter.append(fill);
+    card.append(meter);
+  }
   return card;
 }
 
@@ -155,7 +163,10 @@ function chartCard(title, points, key, color, max) {
   const card = document.createElement('div');
   card.className = 'chart';
   const heading = document.createElement('p');
-  heading.textContent = title;
+  const dot = document.createElement('span');
+  dot.className = 'chart-dot';
+  dot.style.background = color;
+  heading.append(dot, document.createTextNode(title));
   const body = document.createElement('div');
   body.innerHTML = graph(points, key, color, max);
   card.append(heading, body);
@@ -185,9 +196,9 @@ function renderDetail(servers, points) {
   lastSeen.textContent = `Last reading ${s.seconds_ago}s ago`;
 
   statsBox.replaceChildren(
-    statCard('CPU', `${s.cpu}%`),
-    statCard('RAM', `${s.ram}%`),
-    statCard('Disk', `${s.disk}%`),
+    statCard('CPU', `${s.cpu}%`, s.cpu),
+    statCard('RAM', `${s.ram}%`, s.ram),
+    statCard('Disk', `${s.disk}%`, s.disk),
     statCard('Network in', `${s.net_in} KB/s`),
     statCard('Network out', `${s.net_out} KB/s`),
   );
@@ -196,11 +207,11 @@ function renderDetail(servers, points) {
   const netMax = Math.max(1, points.reduce(
     (m, p) => Math.max(m, p.net_in || 0, p.net_out || 0), 0));
   chartsBox.replaceChildren(
-    chartCard(`CPU - ${rangeLabel}`, points, 'cpu', '#2563eb', 100),
-    chartCard(`RAM - ${rangeLabel}`, points, 'ram', '#9333ea', 100),
-    chartCard(`Disk - ${rangeLabel}`, points, 'disk', '#ea580c', 100),
-    chartCard(`Network in - ${rangeLabel}`, points, 'net_in', '#16a34a', netMax),
-    chartCard(`Network out - ${rangeLabel}`, points, 'net_out', '#dc2626', netMax),
+    chartCard(`CPU - ${rangeLabel}`, points, 'cpu', '#35b729', 100),
+    chartCard(`RAM - ${rangeLabel}`, points, 'ram', '#d98a12', 100),
+    chartCard(`Disk - ${rangeLabel}`, points, 'disk', '#e05d3f', 100),
+    chartCard(`Network in - ${rangeLabel}`, points, 'net_in', '#3b82f6', netMax),
+    chartCard(`Network out - ${rangeLabel}`, points, 'net_out', '#8b5cf6', netMax),
   );
 }
 
