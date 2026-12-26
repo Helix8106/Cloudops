@@ -105,6 +105,7 @@ def evaluate_metric(server, data, now=None):
         _close_locked(server, "offline", now, notifications)
     for text in notifications:
         _notify(text)
+    return notifications
 
 
 def check_offline(servers, now=None):
@@ -120,14 +121,16 @@ def check_offline(servers, now=None):
                              now, notifications)
     for text in notifications:
         _notify(text)
+    return notifications
 
 
-def start_offline_monitor(get_servers):
+def start_offline_monitor(get_servers, on_change=None):
     def loop():
         while True:
             time.sleep(CHECK_INTERVAL)
             try:
-                check_offline(get_servers())
+                if check_offline(get_servers()) and on_change is not None:
+                    on_change()
             except Exception:
                 log.exception("Offline check failed")
 

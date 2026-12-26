@@ -10,7 +10,17 @@ import audit
 
 HUB_URL = os.environ.get("CLOUDOPS_HUB_URL", "http://127.0.0.1:8000/metrics")
 TOKEN = os.environ.get("CLOUDOPS_TOKEN", "")
-INTERVAL = 5
+
+
+def _interval():
+    raw = os.environ.get("CLOUDOPS_INTERVAL", "2")
+    try:
+        return min(60.0, max(1.0, float(raw)))
+    except (TypeError, ValueError):
+        return 2.0
+
+
+INTERVAL = _interval()
 
 
 def _audit_url(hub_url):

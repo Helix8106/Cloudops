@@ -32,6 +32,11 @@ h2{font-size:14px;font-weight:600}
 .badge{font-size:12px;font-weight:700;border-radius:99px;padding:3px 10px;background:#e4e2da}
 .badge.on{background:#d8f2d4}
 .badge.off{background:#ffe0dc;color:#9d1c12}
+.live{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;background:#d8f2d4;color:#1f5c13;font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block}
+.live:not(.wait) i{animation:pulse 2s infinite}
+.live.wait{background:#fff0c9;color:#7c5312}
+.live.wait i{background:#d98a12}
 .muted{color:var(--mute)}
 header label{margin-left:auto;display:flex;align-items:center;gap:8px}
 .alert{border-radius:16px;padding:12px 16px;border:1px solid #e5bd62;background:#fff0c9}
@@ -42,7 +47,7 @@ header label{margin-left:auto;display:flex;align-items:center;gap:8px}
 .charts{grid-template-columns:repeat(2,minmax(0,1fr))}
 .value{font-size:26px;font-weight:700}
 .meter{height:6px;background:#e7e4da;border-radius:9px;margin-top:8px;overflow:hidden}
-.meter i{display:block;height:100%}
+.meter i{display:block;height:100%;transition:width .6s ease,background-color .3s ease}
 .stale .value{color:var(--mute)}
 svg{width:100%;height:auto;display:block;margin-top:8px}
 svg text{font:11px ui-monospace,monospace;fill:var(--mute)}

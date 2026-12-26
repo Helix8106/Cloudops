@@ -5,11 +5,12 @@ A self-hosted server monitoring dashboard. A small agent sends each machine's st
 ## Features
 
 - CPU, RAM, disk and network usage
+- Real-time dashboard updates over server-sent events (no page reload)
 - Server sidebar with online status and a detail page for the selected server
 - Online / offline status and last seen time
 - CPU, RAM, disk and network graphs for the last 10 minutes, 24 hours or 30 days
 - Readings saved in SQLite (raw 24 h, then 1-minute averages for 30 days)
-- Agent token required to send metrics
+- Agent token required to send metrics and audits
 - Login with username and password for the dashboard
 - Invalid metric payloads are rejected
 - Alerts for high CPU/RAM/disk and offline servers (shown in the dashboard, optional Telegram)
@@ -60,6 +61,12 @@ python agent/agent.py
 Open http://127.0.0.1:8000 and log in.
 
 To send to a hub on another machine, set `CLOUDOPS_HUB_URL` in the agent terminal (default is `http://127.0.0.1:8000/metrics`).
+
+## Real-time updates
+
+The agent sends metrics every 2 seconds by default; change this with `CLOUDOPS_INTERVAL` (seconds, 1–60) in the agent terminal. The hub pushes each reading to open dashboards through `GET /events` (server-sent events), so the selected server's values, meters, live 10-minute charts, alert banners and online/offline status update as data arrives. The **Live** pill shows whether the stream is connected.
+
+If the stream drops, the browser reconnects automatically and resyncs from `/servers` and `/alerts`. The dashboard also rechecks periodically as a fallback.
 
 ## Alerts
 

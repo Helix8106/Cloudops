@@ -85,6 +85,7 @@ async function fetchAudit(server) {                              // GET /audit/{
 /* ===== UI ===== */
 const $ = id => document.getElementById(id);
 const now = () => Math.floor(Date.now() / 1000);
+const nowFloat = () => Date.now() / 1000;
 const METRICS = [
   ['cpu', 'CPU', '%', '#23851a'],
   ['ram', 'RAM', '%', '#2563c9'],
@@ -95,9 +96,15 @@ const METRICS = [
 function decodeHash() {
   try { return decodeURIComponent(location.hash.slice(1)) || null; } catch (e) { return null; }
 }
-let selected = decodeHash(), turn = 0, timer, shown = '', enterTimer;
-let tab = 'monitor', auditShown = '';
-const widths = {};
+
+let selected = decodeHash(), enterTimer, pollTimer;
+let tab = 'monitor', auditShown = '', shown = '', alertsShownKey = '', lastOnlineSig = '';
+let turn = 0;
+let serversState = {};
+let alertsState = { active: [], recent: [] };
+let alertsUpdatedAt = 0;
+let auditState = { server: null, data: null, error: '' };
+let eventSource = null, eventsConnectedOnce = false;
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -108,6 +115,24 @@ function el(tag, cls, text) {
 function ago(seconds) {
   const s = Math.max(0, Math.round(seconds));
   return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm' : Math.floor(s / 3600) + 'h';
+}
+
+function makeServer(s) {
+  return {
+    ...s,
+    online: !!s.online,
+    lastAt: nowFloat() - Math.max(0, Number(s.seconds_ago) || 0),
+    live: false,
+  };
+}
+function isOnline(s) {
+  return !!(s && s.online && (nowFloat() - s.lastAt) < 15);
+}
+function secondsAgo(s) {
+  return Math.max(0, nowFloat() - s.lastAt);
+}
+function onlineSig() {
+  return Object.keys(serversState).map(n => n + (isOnline(serversState[n]) ? '1' : '0')).join(',');
 }
 
 function meterColor(key, value, base) {
@@ -213,12 +238,12 @@ function renderAudit(server, audit, error) {
   const updated = $('audit-updated');
   const grid = $('audit-grid');
   const key = server + '|' + (error ? 'err:' + error : audit ? String(audit.collected_at) : 'none');
-  if (!error && !audit) updated.textContent = '';
-  else if (error) updated.textContent = '';
-  else {
+  if (!error && audit) {
     const collected = Number(audit.collected_at) || 0;
     updated.textContent = collected
       ? `Updated ${ago(Math.max(0, now() - Math.round(collected)))} ago` : '';
+  } else {
+    updated.textContent = '';
   }
   if (key === auditShown) return;
   auditShown = key;
@@ -361,6 +386,16 @@ function renderAudit(server, audit, error) {
   );
 }
 
+function renderAuditLoading() {
+  const key = 'loading|' + selected;
+  if (key === auditShown) return;
+  auditShown = key;
+  $('audit-updated').textContent = '';
+  const card = el('div', 'card audit-empty-card');
+  card.append(el('h2', '', 'Loading audit...'), sub('Fetching the latest read-only checks for this server.'));
+  $('audit-grid').replaceChildren(card);
+}
+
 function applyTab() {
   $('tab-monitor').setAttribute('aria-selected', String(tab === 'monitor'));
   $('tab-audit').setAttribute('aria-selected', String(tab === 'audit'));
@@ -369,25 +404,296 @@ function applyTab() {
   $('audit-view').hidden = tab !== 'audit';
 }
 
+/* ---- rendering from state ---- */
+function renderServersNav() {
+  const names = Object.keys(serversState);
+  const list = $('server-list');
+  const focused = document.activeElement?.closest('.server')?.dataset.name;
+  const existing = [...list.children];
+  const same = existing.length === names.length && existing.every((b, i) => b.dataset.name === names[i]);
+  if (!same) {
+    list.replaceChildren(...names.map(n => {
+      const b = el('button', 'server');
+      b.type = 'button';
+      b.dataset.name = n;
+      b.append(el('span', 'dot'), el('strong', ''), el('small', 'num'));
+      b.onclick = () => {
+        if (selected === n) return;
+        selected = n;
+        history.replaceState(null, '', '#' + encodeURIComponent(n));
+        refresh();
+      };
+      return b;
+    }));
+  }
+  names.forEach((n, i) => {
+    const s = serversState[n], b = list.children[i];
+    const online = isOnline(s);
+    b.className = 'server' + (online ? ' on' : '');
+    b.setAttribute('aria-current', String(n === selected));
+    b.children[1].textContent = n;
+    b.children[2].textContent = online
+      ? `CPU ${Number(s.cpu).toFixed(1)}%  RAM ${Number(s.ram).toFixed(1)}%`
+      : 'Offline';
+  });
+  if (focused) [...list.children].find(b => b.dataset.name === focused)?.focus();
+}
+
+function renderHeader() {
+  if (!selected || !serversState[selected]) return;
+  const s = serversState[selected];
+  const online = isOnline(s);
+  $('title').textContent = selected;
+  $('badge').textContent = online ? 'ONLINE' : 'OFFLINE';
+  $('badge').className = 'badge' + (online ? ' on' : ' off');
+  $('last').textContent = `Last reading ${ago(secondsAgo(s))} ago`;
+}
+
+function updateAlertAges() {
+  const t = now();
+  document.querySelectorAll('.alert-age').forEach(span => {
+    span.textContent = ago(Math.max(0, t - Number(span.dataset.started)));
+  });
+}
+
+function renderAlerts() {
+  const active = (alertsState && alertsState.active) || [];
+  $('alerts').hidden = !active.length;
+  const key = active.map(a => `${a.id}|${a.severity}|${a.message}`).join('||');
+  if (key === alertsShownKey) {
+    updateAlertAges();
+    return;
+  }
+  alertsShownKey = key;
+  $('alerts').replaceChildren(...active.map(a => {
+    const div = el('div', 'alert ' + a.severity);
+    const ageSpan = el('span', 'alert-age');
+    ageSpan.dataset.started = String(a.started_at);
+    div.append(
+      document.createTextNode(`${a.severity === 'critical' ? 'Critical' : 'Warning'}: ${a.message}. Started `),
+      ageSpan,
+      document.createTextNode(' ago.'),
+    );
+    return div;
+  }));
+  updateAlertAges();
+}
+
+function renderStats(s, online) {
+  const stats = $('stats');
+  if (stats.children.length !== METRICS.length) {
+    stats.replaceChildren(...METRICS.map(([k, label, unit]) => {
+      const c = el('article', 'card');
+      c.dataset.metric = k;
+      c.append(el('h2', '', label), el('div', 'value num', ''));
+      if (unit === '%') {
+        const meter = el('div', 'meter'), fill = el('i');
+        meter.append(fill);
+        c.append(meter);
+      } else {
+        c.append(el('small', 'muted', unit));
+      }
+      return c;
+    }));
+  }
+  METRICS.forEach(([k, label, unit, color], i) => {
+    const card = stats.children[i];
+    const value = Number(s[k]);
+    const safe = Number.isFinite(value) ? value : 0;
+    card.className = 'card' + (online ? '' : ' stale');
+    card.querySelector('.value').textContent = safe.toFixed(1) + (unit === '%' ? '%' : '');
+    if (unit === '%') {
+      const fill = card.querySelector('.meter i');
+      fill.style.width = Math.min(100, Math.max(0, safe)) + '%';
+      fill.style.background = meterColor(k, safe, color);
+    }
+  });
+}
+
+function cachedRows() {
+  if (!selected) return [];
+  const cached = historyCache[selected + '|' + $('range').value];
+  return cached ? cached.points : [];
+}
+
+function renderCharts(rows) {
+  const charts = $('charts');
+  if (charts.dataset.built !== '1') {
+    charts.replaceChildren(...METRICS.map(([k, label, unit]) => {
+      const c = el('article', 'card');
+      c.append(el('h2', '', `${label} (${unit})`), el('div', 'chart-body'));
+      return c;
+    }));
+    charts.dataset.built = '1';
+  }
+  METRICS.forEach(([k, label, unit, color], i) => {
+    charts.children[i].querySelector('.chart-body').innerHTML = chart(rows, k, unit, color, label);
+  });
+}
+
+function renderMonitor() {
+  if (!selected || !serversState[selected]) return;
+  const s = serversState[selected];
+  const online = isOnline(s);
+  $('offline').hidden = online;
+  renderStats(s, online);
+  renderCharts(cachedRows());
+}
+
+function renderAll() {
+  const names = Object.keys(serversState);
+  if (!serversState[selected]) selected = names[0] || null;
+  if (selected) history.replaceState(null, '', '#' + encodeURIComponent(selected));
+  else history.replaceState(null, '', location.pathname);
+  $('problem').hidden = true;
+  $('empty').hidden = !!selected;
+  $('detail').style.display = selected ? 'grid' : 'none';
+  applyTab();
+  renderServersNav();
+  lastOnlineSig = onlineSig();
+  if (!selected) return;
+  const view = selected + '|' + tab + '|' + $('range').value;
+  if (view !== shown) {          // animate only when the server, tab or range changes
+    shown = view; clearTimeout(enterTimer);
+    $('detail').classList.remove('enter'); void $('detail').offsetWidth;
+    $('detail').classList.add('enter');
+    enterTimer = setTimeout(() => $('detail').classList.remove('enter'), 1100);
+  }
+  renderHeader();
+  renderAlerts();
+  if (tab === 'audit') {
+    if (auditState.server === selected) renderAudit(selected, auditState.data, auditState.error);
+    else renderAuditLoading();
+    return;
+  }
+  renderMonitor();
+}
+
+/* ---- live updates over server-sent events ---- */
+function setLive(state) {
+  const node = $('live');
+  if (state === 'off') {
+    node.hidden = true;
+    return;
+  }
+  node.hidden = false;
+  node.classList.toggle('wait', state !== 'live');
+  $('live-text').textContent = state === 'live' ? 'Live' : 'Connecting';
+}
+
+function appendLivePoint(name, savedAt, data) {
+  if (tab !== 'monitor' || selected !== name || $('range').value !== '10m') return;
+  const cache = historyCache[name + '|10m'];
+  if (!cache) return;
+  const t = Number(savedAt);
+  if (!Number.isFinite(t)) return;
+  const last = cache.points[cache.points.length - 1];
+  if (!last || last.saved_at < t) {
+    cache.points.push({
+      server: name, saved_at: t, cpu: data.cpu, ram: data.ram, disk: data.disk,
+      net_in: data.net_in, net_out: data.net_out,
+    });
+    const cutoff = t - 620;
+    if (cache.points.length > 800) cache.points = cache.points.filter(p => p.saved_at >= cutoff);
+    if (cache.points.length > 800) cache.points = cache.points.slice(-800);
+  }
+}
+
+function handleLiveEvent(msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'snapshot') {
+    const next = {};
+    for (const [name, s] of Object.entries(asObj(msg.servers))) next[name] = makeServer(s);
+    serversState = next;
+    alertsState = asObj(msg.alerts);
+    alertsUpdatedAt = Date.now();
+    renderAll();
+    return;
+  }
+  if (msg.type === 'metrics' && msg.server) {
+    const name = msg.server;
+    const data = { ...asObj(msg.data), server: name };
+    if (typeof data.cpu !== 'number') return;
+    serversState[name] = { ...data, online: true, lastAt: nowFloat(), live: true };
+    appendLivePoint(name, msg.saved_at, data);
+    lastOnlineSig = onlineSig();
+    renderServersNav();
+    renderHeader();
+    if (tab === 'monitor' && selected === name) renderMonitor();
+    return;
+  }
+  if (msg.type === 'alerts') {
+    alertsState = asObj(msg.data);
+    alertsUpdatedAt = Date.now();
+    renderAlerts();
+  }
+}
+
+function stopEvents() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  setLive('off');
+}
+
+function startEvents() {
+  stopEvents();
+  if (!window.EventSource) return;
+  setLive('wait');
+  eventSource = new EventSource('/events');
+  eventSource.onopen = () => {
+    setLive('live');
+    if (eventsConnectedOnce) refresh();   // resync after a reconnect
+    eventsConnectedOnce = true;
+  };
+  eventSource.onmessage = event => {
+    let msg;
+    try { msg = JSON.parse(event.data); } catch (e) { return; }
+    try { handleLiveEvent(msg); } catch (e) { console.error(e); }
+  };
+  eventSource.onerror = () => {
+    if (eventSource) setLive('wait');
+  };
+}
+
+function tick() {
+  if ($('app').hidden || !selected || !serversState[selected]) return;
+  updateAlertAges();
+  renderHeader();
+  const sig = onlineSig();
+  if (sig !== lastOnlineSig) {
+    lastOnlineSig = sig;
+    renderServersNav();
+    if (tab === 'monitor') renderMonitor();
+  }
+  if (tab === 'audit' && auditState.server === selected && !auditState.error) {
+    renderAudit(selected, auditState.data, auditState.error);
+  }
+}
+
 async function refresh() {
   const mine = ++turn;            // ignore replies that arrive after a newer request
+  const reqAt = nowFloat();
+  const alertsAtReq = alertsUpdatedAt;
   try {
     const [servers, alerts] = await Promise.all([fetchServers(), fetchAlerts()]);
-    const names = Object.keys(servers);
-    if (!servers[selected]) selected = names[0] || null;
-    if (selected) history.replaceState(null, '', '#' + encodeURIComponent(selected));
-    else history.replaceState(null, '', location.pathname);
-    let rows = [];
+    const next = {};
+    for (const [name, s] of Object.entries(servers)) {
+      const prev = serversState[name];
+      next[name] = (prev && prev.live && prev.lastAt >= reqAt) ? prev : makeServer(s);
+    }
+    serversState = next;
+    if (alertsUpdatedAt <= alertsAtReq) alertsState = alerts;
     let auditData = null;
     let auditError = '';
     if (selected && tab === 'monitor') {
       try {
-        rows = await fetchHistory(selected, $('range').value);
+        await fetchHistory(selected, $('range').value);
       } catch (e) {
         if (e.status === 401) throw e;
-        rows = [];
       }
-    } else if (selected) {
+    } else if (selected && tab === 'audit') {
       try {
         auditData = await fetchAudit(selected);
       } catch (e) {
@@ -396,71 +702,10 @@ async function refresh() {
       }
     }
     if (mine !== turn) return;
-    $('problem').hidden = true;
-    $('empty').hidden = !!selected;
-    $('detail').style.display = selected ? 'grid' : 'none';
-    applyTab();
-    const focused = document.activeElement?.closest('.server')?.dataset.name;
-    $('server-list').replaceChildren(...names.map(n => {
-      const s = servers[n], b = el('button', 'server' + (s.online ? ' on' : ''));
-      b.type = 'button';
-      b.setAttribute('aria-current', n === selected);
-      b.append(el('span', 'dot'), el('strong', '', n), el('small', 'num', s.online ? `CPU ${s.cpu}%  RAM ${s.ram}%` : 'Offline'));
-      b.dataset.name = n;
-      b.onclick = () => {
-        selected = n;
-        history.replaceState(null, '', '#' + encodeURIComponent(n));
-        refresh();
-      };
-      return b;
-    }));
-    [...$('server-list').children].find(b => b.dataset.name === focused)?.focus();
-    if (!selected) return;
-    const view = selected + '|' + tab + '|' + $('range').value;
-    if (view !== shown) {          // animate only when the server, tab or range changes
-      shown = view; clearTimeout(enterTimer);
-      $('detail').classList.remove('enter'); void $('detail').offsetWidth;
-      $('detail').classList.add('enter');
-      enterTimer = setTimeout(() => $('detail').classList.remove('enter'), 1100);
+    if (tab === 'audit' && selected) {
+      auditState = { server: selected, data: auditData, error: auditError };
     }
-    const s = servers[selected];
-    $('title').textContent = selected;
-    $('badge').textContent = s.online ? 'ONLINE' : 'OFFLINE';
-    $('badge').className = 'badge' + (s.online ? ' on' : ' off');
-    $('last').textContent = `Last reading ${ago(s.seconds_ago)} ago`;
-    const activeAlerts = alerts.active || [];
-    $('alerts').hidden = !activeAlerts.length;
-    $('alerts').replaceChildren(...activeAlerts.map(a => el(
-      'div', 'alert ' + a.severity,
-      `${a.severity === 'critical' ? 'Critical' : 'Warning'}: ${a.message}. Started ${ago(Math.max(0, now() - a.started_at))} ago.`
-    )));
-    if (tab === 'audit') {
-      renderAudit(selected, auditData, auditError);
-      return;
-    }
-    $('offline').hidden = s.online;
-    $('stats').replaceChildren(...METRICS.map(([k, label, unit, color]) => {
-      const c = el('article', 'card' + (s.online ? '' : ' stale'));
-      c.append(el('h2', '', label), el('div', 'value num', s[k].toFixed(1) + (unit === '%' ? '%' : '')));
-      if (unit === '%') {
-        const m = el('div', 'meter'), i = el('i');
-        const colorNow = meterColor(k, s[k], color);
-        i.style.cssText = `width:${Math.min(100, s[k])}%;background:${colorNow}`;
-        m.append(i); c.append(m);
-        const id = selected + k, old = widths[id], next = Math.min(100, s[k]); widths[id] = next;
-        if (old != null && old !== next && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-          requestAnimationFrame(() => i.animate([{ width: old + '%' }, { width: next + '%' }], { duration: 600, easing: 'ease-out' }));
-        }
-      } else {
-        c.append(el('small', 'muted', unit));
-      }
-      return c;
-    }));
-    $('charts').replaceChildren(...METRICS.map(([k, label, unit, color]) => {
-      const c = el('article', 'card');
-      c.innerHTML = `<h2>${label} (${unit})</h2>` + chart(rows, k, unit, color, label);
-      return c;
-    }));
+    renderAll();
   } catch (e) {
     if (e.status === 401) return showLogin();
     $('problem').textContent = 'Could not load data. Check that the hub is running. Retrying shortly.';
@@ -469,20 +714,24 @@ async function refresh() {
 }
 
 function showLogin() {
-  clearInterval(timer);
+  clearInterval(pollTimer);
   turn++;
   shown = '';
+  stopEvents();
   $('app').hidden = true;
   $('login').hidden = false;
 }
+
 function showApp(user) {
   $('login').hidden = true;
   $('app').hidden = false;
   $('who').textContent = user.username;
-  clearInterval(timer);
+  clearInterval(pollTimer);
   refresh();
-  timer = setInterval(refresh, 5000);
+  startEvents();
+  pollTimer = setInterval(refresh, window.EventSource ? 30000 : 5000);
 }
+
 $('login-form').onsubmit = async e => {
   e.preventDefault();
   $('login-error').textContent = '';
@@ -493,27 +742,40 @@ $('login-form').onsubmit = async e => {
     $('login-error').textContent = err.message;
   }
 };
+
 $('logout').onclick = async () => {
   await logout();
   for (const key in historyCache) delete historyCache[key];
   for (const key in auditCache) delete auditCache[key];
+  serversState = {};
+  alertsState = { active: [], recent: [] };
+  alertsShownKey = '';
+  auditState = { server: null, data: null, error: '' };
+  auditShown = '';
   selected = null;
   tab = 'monitor';
-  auditShown = '';
   history.replaceState(null, '', location.pathname);
   showLogin();
 };
+
 $('range').onchange = refresh;
 $('tab-monitor').onclick = () => {
   if (tab === 'monitor') return;
   tab = 'monitor';
   applyTab();
+  renderAll();
   refresh();
 };
 $('tab-audit').onclick = () => {
   if (tab === 'audit') return;
   tab = 'audit';
   applyTab();
+  renderAll();
   refresh();
 };
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && !$('app').hidden) refresh();
+});
+
+setInterval(tick, 1000);
 currentUser().then(u => u ? showApp(u) : showLogin()).catch(showLogin);

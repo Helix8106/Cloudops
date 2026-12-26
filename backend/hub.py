@@ -1,3 +1,5 @@
+import asyncio
+import json
 import logging
 import os
 import secrets
@@ -9,7 +11,7 @@ from typing import Any
 import alerts
 import db
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,11 +25,65 @@ if not TOKEN:
 log = logging.getLogger("cloudops")
 servers = db.load_latest()
 
+_loop = None
+_subscribers = set()
+
+
+def broadcast(event):
+    """Send an event to every connected /events stream from any thread."""
+    loop = _loop
+    if loop is None or loop.is_closed():
+        return
+    payload = json.dumps(event, separators=(",", ":"))
+
+    def push():
+        for queue in list(_subscribers):
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            try:
+                queue.put_nowait(payload)
+            except asyncio.QueueFull:
+                pass
+
+    try:
+        loop.call_soon_threadsafe(push)
+    except RuntimeError:
+        pass
+
+
+def servers_view():
+    now = time.time()
+    result = {}
+    for name, data in servers.items():
+        age = max(0.0, now - data["saved_at"])
+        result[name] = {
+            **{k: v for k, v in data.items() if k != "saved_at"},
+            "online": age < 15,
+            "seconds_ago": int(age),
+        }
+    return result
+
+
+def alerts_view():
+    return {"active": db.active_alerts(), "recent": db.recent_alerts(50)}
+
+
+def broadcast_alerts():
+    broadcast({"type": "alerts", "data": alerts_view()})
+
 
 @asynccontextmanager
 async def lifespan(app):
-    alerts.start_offline_monitor(lambda: servers)
-    yield
+    global _loop
+    _loop = asyncio.get_running_loop()
+    alerts.start_offline_monitor(lambda: servers, broadcast_alerts)
+    try:
+        yield
+    finally:
+        _loop = None
 
 
 app = FastAPI(lifespan=lifespan)
@@ -85,8 +141,15 @@ def receive(data: Metric, _: None = Depends(require_agent)):
     payload = data.model_dump()
     saved_at = db.save(payload)
     servers[payload["server"]] = {**payload, "saved_at": saved_at}
+    broadcast({
+        "type": "metrics",
+        "server": payload["server"],
+        "saved_at": saved_at,
+        "data": {**payload, "online": True, "seconds_ago": 0},
+    })
     try:
-        alerts.evaluate_metric(payload["server"], payload, saved_at)
+        if alerts.evaluate_metric(payload["server"], payload, saved_at):
+            broadcast_alerts()
     except Exception:
         log.exception("Alert evaluation failed")
     return {"ok": True}
@@ -125,16 +188,37 @@ def server_audit(server: str, user: str = Depends(require_user)):
 
 @app.get("/servers")
 def list_servers(user: str = Depends(require_user)):
-    now = time.time()
-    result = {}
-    for name, data in servers.items():
-        age = max(0.0, now - data["saved_at"])
-        result[name] = {
-            **{k: v for k, v in data.items() if k != "saved_at"},
-            "online": age < 15,
-            "seconds_ago": int(age),
-        }
-    return result
+    return servers_view()
+
+
+@app.get("/events")
+async def events(user: str = Depends(require_user)):
+    queue: asyncio.Queue = asyncio.Queue(maxsize=100)
+
+    async def stream():
+        started = time.monotonic()
+        _subscribers.add(queue)
+        try:
+            yield "retry: 3000\n\n"
+            snapshot = {"type": "snapshot", "servers": servers_view(), "alerts": alerts_view()}
+            yield f"data: {json.dumps(snapshot, separators=(',', ':'))}\n\n"
+            while True:
+                if time.monotonic() - started > 1800:
+                    break
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=15)
+                except (asyncio.TimeoutError, TimeoutError):
+                    yield ": ping\n\n"
+                    continue
+                yield f"data: {payload}\n\n"
+        finally:
+            _subscribers.discard(queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/history/{server}")
@@ -147,7 +231,7 @@ def server_history(server: str, range_: str = Query(default="10m", alias="range"
 
 @app.get("/alerts")
 def list_alerts(user: str = Depends(require_user)):
-    return {"active": db.active_alerts(), "recent": db.recent_alerts(50)}
+    return alerts_view()
 
 
 @app.get("/health")
