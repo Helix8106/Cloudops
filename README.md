@@ -6,7 +6,7 @@ A self-hosted server monitoring dashboard. A small agent sends each machine's st
 
 - CPU, RAM, disk and network usage
 - Online / offline status and last seen time
-- CPU and RAM graphs for the last 10 minutes
+- CPU, RAM, disk and network graphs for the last 10 minutes, 24 hours or 30 days
 - Readings saved in SQLite (raw 24 h, then 1-minute averages for 30 days)
 - Agent token required to send metrics
 - Login with username and password for the dashboard
@@ -65,8 +65,9 @@ To send to a hub on another machine, set `CLOUDOPS_HUB_URL` in the agent termina
 
 ## Planned
 
-- Sampling over the full interval, retention and history downsampling
-- Alerts and more charts
-- Docker monitoring and logs
-- Firewall control and software updates
+- Server detail pages and a richer dashboard UI
+- Alerts (email / Telegram)
+- Read-only audits: OS updates, firewall, services, Docker, logs
+- Controlled actions with allowlists and an audit log
+- AI assistant with approve-before-run
 - Desktop app (Tauri)

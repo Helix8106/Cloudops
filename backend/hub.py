@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 import db
-from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Response
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -90,8 +90,11 @@ def list_servers(user: str = Depends(require_user)):
 
 
 @app.get("/history/{server}")
-def server_history(server: str, user: str = Depends(require_user)):
-    return db.history(server)
+def server_history(server: str, range_: str = Query(default="10m", alias="range"),
+                   user: str = Depends(require_user)):
+    if range_ not in db.RANGES:
+        raise HTTPException(status_code=422, detail="Unknown range; use 10m, 24h or 30d")
+    return db.history(server, range_)
 
 
 @app.get("/health")

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CloudOps</title>
-  <link rel="stylesheet" href="/static/style.css?v=2">
+  <link rel="stylesheet" href="/static/style.css?v=3">
 </head>
 <body>
   <section id="login" hidden>
@@ -20,12 +20,17 @@
   <main id="dashboard" hidden>
     <header>
       <h1>CloudOps</h1>
+      <select id="range" aria-label="History range">
+        <option value="10m">Last 10 minutes</option>
+        <option value="24h">Last 24 hours</option>
+        <option value="30d">Last 30 days</option>
+      </select>
       <span id="who"></span>
       <button id="logout" type="button">Log out</button>
     </header>
     <div id="list">Loading...</div>
   </main>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=3"></script>
 </body>
 </html>

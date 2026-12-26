@@ -14,6 +14,11 @@ ITERATIONS = 600_000
 RAW_RETENTION = 24 * 3600
 ROLLUP_RETENTION = 30 * 86400
 MAINTENANCE_INTERVAL = 300
+RANGES = {
+    "10m": (600, 0),
+    "24h": (86400, 300),
+    "30d": (30 * 86400, 3600),
+}
 
 log = logging.getLogger("cloudops")
 _maintenance_lock = threading.Lock()
@@ -143,17 +148,79 @@ def load_latest():
     return result
 
 
-def history(server, minutes=10):
+def history(server, range_key="10m"):
+    try:
+        window, bucket = RANGES[range_key]
+    except KeyError:
+        raise ValueError(f"unknown range: {range_key!r}")
+    cutoff = time.time() - window
     con = connect()
-    rows = con.execute(
-        "SELECT data FROM metrics WHERE server = ? AND saved_at > ? ORDER BY saved_at",
-        (server, time.time() - minutes * 60)).fetchall()
+    raw_rows = con.execute(
+        "SELECT saved_at, data FROM metrics WHERE server = ? AND saved_at > ? ORDER BY saved_at",
+        (server, cutoff)).fetchall()
+    rollup_rows = con.execute(
+        "SELECT minute_at, samples, cpu, ram, disk, net_in, net_out FROM metrics_minute "
+        "WHERE server = ? AND minute_at > ? ORDER BY minute_at",
+        (server, cutoff)).fetchall()
     con.close()
+
+    if bucket == 0:
+        points = []
+        for saved_at, text in raw_rows:
+            try:
+                data = json.loads(text)
+            except (TypeError, ValueError):
+                continue
+            data.pop("last_seen", None)
+            data["saved_at"] = saved_at
+            points.append(data)
+        return points
+
+    buckets = {}
+
+    def add_bucket(ts, samples, cpu, ram, disk, net_in, net_out):
+        if samples <= 0:
+            return
+        key = int(ts // bucket) * bucket
+        agg = buckets.get(key)
+        if agg is None:
+            agg = [0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            buckets[key] = agg
+        agg[0] += samples
+        agg[1] += cpu * samples
+        agg[2] += ram * samples
+        agg[3] += disk * samples
+        agg[4] += net_in * samples
+        agg[5] += net_out * samples
+
+    for saved_at, text in raw_rows:
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError):
+            continue
+        add_bucket(saved_at, 1,
+                   float(data.get("cpu") or 0),
+                   float(data.get("ram") or 0),
+                   float(data.get("disk") or 0),
+                   float(data.get("net_in") or 0),
+                   float(data.get("net_out") or 0))
+    for minute_at, samples, cpu, ram, disk, net_in, net_out in rollup_rows:
+        add_bucket(minute_at, samples,
+                   float(cpu or 0), float(ram or 0), float(disk or 0),
+                   float(net_in or 0), float(net_out or 0))
+
     points = []
-    for (text,) in rows:
-        data = json.loads(text)
-        data.pop("last_seen", None)
-        points.append(data)
+    for ts, agg in sorted(buckets.items()):
+        n = agg[0]
+        points.append({
+            "server": server,
+            "saved_at": ts,
+            "cpu": round(agg[1] / n, 2),
+            "ram": round(agg[2] / n, 2),
+            "disk": round(agg[3] / n, 2),
+            "net_in": round(agg[4] / n, 1),
+            "net_out": round(agg[5] / n, 1),
+        })
     return points
 
 
