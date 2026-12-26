@@ -7,7 +7,7 @@ A self-hosted server monitoring dashboard. A small agent sends each machine's st
 - CPU, RAM, disk and network usage
 - Online / offline status and last seen time
 - CPU and RAM graphs for the last 10 minutes
-- Readings saved in SQLite
+- Readings saved in SQLite (raw 24 h, then 1-minute averages for 30 days)
 - Agent token required to send metrics
 - Login with username and password for the dashboard
 - Invalid metric payloads are rejected
@@ -62,7 +62,6 @@ To send to a hub on another machine, set `CLOUDOPS_HUB_URL` in the agent termina
 
 - The hub listens on localhost only; add HTTPS and a private network such as Tailscale before remote access
 - One shared agent token for all agents (per-server tokens later)
-- Old readings are not deleted automatically
 
 ## Planned
 
